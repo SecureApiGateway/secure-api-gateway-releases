@@ -474,7 +474,7 @@ Steps 1–6 all apply.
 
 `<repo>-docker/src/main/docker/Dockerfile`:
 - If required: Dockerfile header comment end date → `CURRENT_YEAR`
-- Note: the IG base image version is controlled by the Maven property `docker.openig-image` (set in the parent pom via `openig.version`), not an `ARG` in the Dockerfile. No Dockerfile version change is needed here.
+- Note: the IG base image version is controlled by the Maven property `docker.openig-image` (set in the parent pom via `openig.version`), not an `ARG` in the Dockerfile. No Dockerfile version change is needed here. **Exception: `secure-api-gateway-fapi-pep-rs-ob`** — its base is `docker.ig-fapi-pep-rs-image` and needs a digest pin; see that repo's section.
 
 **Step 4:** If required: `project.version` → `SUSTAINING_SNAPSHOT`
 
@@ -487,7 +487,7 @@ Steps 1–6 all apply.
 `<repo>-docker/pom.xml`:
 - If required: `parent.version` → `NEXT_SAPIG_SNAPSHOT`
 
-No Dockerfile changes needed in step 6 — the IG base image version flows through the parent pom.
+No Dockerfile changes needed in step 6 — the IG base image version flows through the parent pom. (fapi-pep-rs-ob: see its section for the `docker.ig-fapi-pep-rs-digest` reset.)
 
 ---
 
@@ -506,6 +506,27 @@ Same as `secure-api-gateway-fapi-pep-as`. Substitutions:
 - [merge.yml](https://github.com/SecureApiGateway/secure-api-gateway-fapi-pep-rs-ob/actions/workflows/merge.yml)
 
 **Additional sub-module for step 6:** `secure-api-gateway-ig-extensions-ob/pom.xml` — `parent.version` → `NEXT_SAPIG_SNAPSHOT`
+
+**IG base image — differs from the generic note above (OPENIG-11317).** The OB Dockerfile does **not** use the parent's `docker.openig-image`. Its base is `gcr.io/forgerock-io/ig-fapi-pep-rs/docker-build`, controlled in `secure-api-gateway-fapi-pep-rs-ob-docker/pom.xml`:
+
+- `docker.ig-fapi-pep-rs-image` is **derived** at build time from the parent's `openig.version` (build-helper `regex-property`): `<repo>:<calver>-<timestamp>-<commit>` → `<repo>:<calver>-<commit>`. Example: `2026.11.0-20261202181235-3cfdb65a…` → image tag `2026.11.0-3cfdb65a…` (the image tag has **no** timestamp). Never set it to `latest`/`*-latest-postcommit`; the build fails if `openig.version` is not `<calver>-<14-digit timestamp>-<40-hex commit>`.
+- `docker.ig-fapi-pep-rs-digest` pins the immutable multi-arch **index** digest (`sha256:<64 hex>`) and is appended to the Dockerfile `FROM` as `@sha256:…`. It is **mandatory for every non-SNAPSHOT build** (enforcer rule `base-image-guard`), so a release build without it fails in `validate`. Because the release workflow builds from the release commit (`release:prepare`), the pin must be committed in step 2.
+- The Dockerfile also fails the image build, on every platform, unless `/opt/gateway/lib/openig-core-<openig.version>.jar` exists in the base — a content check that catches a wrong/stale digest.
+- The release image is multi-arch (`docker.platforms=linux/amd64,linux/arm64`); the pinned digest must be the **index** digest that lists both.
+
+**Step 2 — extra file:** `secure-api-gateway-fapi-pep-rs-ob-docker/pom.xml` — set `docker.ig-fapi-pep-rs-digest` for the IG release being shipped. Look the digest up (after confirming the tag exists):
+
+```bash
+TAG=<calver>-<commit>   # e.g. 2026.11.0-3cfdb65af8f051ebf183cb8e5ff3be432c7d5966  (IG_RELEASE_VERSION without the timestamp)
+docker buildx imagetools inspect gcr.io/forgerock-io/ig-fapi-pep-rs/docker-build:$TAG | head -3   # Digest: sha256:… = index digest
+docker buildx imagetools inspect gcr.io/forgerock-io/ig-fapi-pep-rs/docker-build:$TAG | grep Platform  # must list linux/amd64 and linux/arm64
+```
+
+Do not use the bare `<calver>` or `*-latest-postcommit` tags as the source of truth — they are mutable and merely currently equal to the same digest.
+
+**Step 6:** on the development branch set `docker.ig-fapi-pep-rs-digest` back to empty (or to the digest of the new next-development IG) — the tag keeps following `openig.version`; a stale digest makes the Dockerfile content check fail.
+
+**Verify after the release workflow:** the release log must show `FROM gcr.io/forgerock-io/ig-fapi-pep-rs/docker-build:<calver>-<commit>@sha256:<pinned digest>` for both platforms. Optionally check the published image: `docker run --rm --entrypoint sh <image> -c 'ls /opt/gateway/lib | grep openig-core'` must show `openig-core-<IG_RELEASE_VERSION>.jar`.
 
 ---
 
